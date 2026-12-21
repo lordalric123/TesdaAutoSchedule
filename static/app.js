@@ -1,4 +1,5 @@
 const state = {
+  dateFormat: "long",
   view: "dashboard",
   centers: [],
   representatives: [],
@@ -216,11 +217,11 @@ function taskChecklist(items, kind, expanded) {
       ? `Create portal schedule for ${fmt(item.assessment_date)}`
       : kind === "results"
         ? `Submit results for ${fmt(item.assessment_date)}`
-        : a.date_label;
+        : dateLabel(a);
     const key = dashboardItemKey(kind, item);
     const isExpanded = Boolean(expanded[key]);
     const fields = [
-      ["Dates", a.date_label],
+      ["Dates", dateLabel(a)],
       ["Duration", durationLabel(a.duration_type)],
       ["Assessors", a.assessors_label],
       ["Number of Pax", a.pax],
@@ -528,6 +529,14 @@ function todayIso() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+// Server-built date labels come in both styles; pick the one chosen in Settings.
+function dateLabel(item) {
+  return state.dateFormat === "numeric" && item.date_label_numeric ? item.date_label_numeric : item.date_label;
+}
+function eventDetail(event) {
+  return state.dateFormat === "numeric" && event.detail_numeric ? event.detail_numeric : event.detail;
+}
+
 function fmt(iso) {
   if (!iso) return "—";
   let d = new Date(`${iso}T00:00:00`);
@@ -536,7 +545,10 @@ function fmt(iso) {
   // a non-ISO format). When it genuinely can't be parsed, show the original text instead
   // of a useless "Invalid Date".
   if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
+  if (state.dateFormat === "numeric") {
+    return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}/${d.getFullYear()}`;
+  }
+  return d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
 }
 
 // --- Date math mirroring date_rules.py, used to preview/edit the Approved
@@ -1273,7 +1285,7 @@ function assessmentCards(items, emptyMessage) {
           <h4>${escapeHtml(item.assessment_center)}</h4>
           <p>${qualLink(item.qualification)}</p>
         </div>
-        <div class="assessment-card-date">${escapeHtml(item.date_label)}</div>
+        <div class="assessment-card-date">${escapeHtml(dateLabel(item))}</div>
       </div>
       <div class="assessment-card-badges">
         <span class="chip">${escapeHtml(durationLabel(item.duration_type))}</span>
@@ -1350,7 +1362,7 @@ function recordsGrid(items, emptyMessage) {
         <td class="c">${approved}${edited}</td>
         <td><b>${escapeHtml(item.assessment_center)}</b></td>
         <td>${qualLink(item.qualification)}</td>
-        <td class="c">${escapeHtml(compactDates(item.assessment_dates && item.assessment_dates.length ? item.assessment_dates : [item.start_date, item.end_date]) || item.date_label)}</td>
+        <td class="c">${escapeHtml(compactDates(item.assessment_dates && item.assessment_dates.length ? item.assessment_dates : [item.start_date, item.end_date]) || dateLabel(item))}</td>
         <td class="c">${escapeHtml(item.pax)}</td>
         <td>${assessors}</td>
         <td>${escapeHtml(item.tesda_representative || "—")}</td>
@@ -1384,7 +1396,7 @@ function assessmentTable(items) {
       ${items.map((item) => `
         <tr>
           <td><b>${escapeHtml(item.assessment_center)}</b><br><span class="muted">${escapeHtml(item.qualification)}</span></td>
-          <td><span class="chip">${escapeHtml(durationLabel(item.duration_type))}</span><br>${escapeHtml(item.date_label)}<br><span class="muted">${item.pax} pax</span></td>
+          <td><span class="chip">${escapeHtml(durationLabel(item.duration_type))}</span><br>${escapeHtml(dateLabel(item))}<br><span class="muted">${item.pax} pax</span></td>
           <td>${escapeHtml(assessorsSummary(item))}<br><span class="muted">${escapeHtml(item.tesda_representative || "No representative")}</span></td>
           <td>
             <div>Approved: ${escapeHtml(item.approved_date_list.map(fmt).join("; "))}</div>
@@ -1532,8 +1544,8 @@ function showDay(iso) {
       <button type="button" class="task-flag ${event.flagged ? "on" : ""}" data-flag-event="${escapeHtml(event.task_id)}" data-flagged="${event.flagged ? "1" : "0"}" title="${event.flagged ? "Remove concern mark" : "Mark as having a concern"}" aria-label="Mark concern" aria-pressed="${event.flagged ? "true" : "false"}">!</button>
       </div>
       <h3 style="margin-top:8px">${escapeHtml(event.title)}</h3>
-      <p>${escapeHtml(event.detail)}</p>
-      <p class="muted">${escapeHtml(a.assessment_center)} · ${escapeHtml(a.qualification)} · ${escapeHtml(a.date_label)}</p>
+      <p>${escapeHtml(eventDetail(event))}</p>
+      <p class="muted">${escapeHtml(a.assessment_center)} · ${escapeHtml(a.qualification)} · ${escapeHtml(dateLabel(a))}</p>
       ${event.flagged && event.note ? `<div class="task-note"><em>Remark:</em> ${escapeHtml(event.note).replace(/\n/g, "<br>")}</div>` : ""}
       ${open && fields.length ? `<dl class="assessment-card-grid" style="margin:10px 0">
         ${fields.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(String(value))}</dd></div>`).join("")}
@@ -1580,7 +1592,7 @@ function showDay(iso) {
 
 function assessmentDetailFields(a) {
   return [
-    ["Dates", a.date_label],
+    ["Dates", dateLabel(a)],
     ["Duration", durationLabel(a.duration_type)],
     ["Assessors", a.assessors_label],
     ["Number of Pax", a.pax],
@@ -1893,7 +1905,7 @@ function directoryAssessorCardHtml(a, expanded) {
                 <div class="dq-history-head"><span>Date</span><span>Assessment center</span><span>Pax</span></div>
                 ${hist.map((h) => `
                   <div class="dq-history-row">
-                    <button type="button" class="linkish" data-open-assessment="${escapeHtml(h.id)}" title="Open in Assessment Scheduler records">${escapeHtml(h.date_label)}</button>
+                    <button type="button" class="linkish" data-open-assessment="${escapeHtml(h.id)}" title="Open in Assessment Scheduler records">${escapeHtml(dateLabel(h))}</button>
                     <span>${escapeHtml(h.assessment_center)}</span>
                     <span class="dq-pax">${escapeHtml(String(h.pax))}</span>
                   </div>`).join("")}
@@ -2086,7 +2098,7 @@ async function renderHistory() {
       <tbody>
         ${logPaged.pageItems.map((item) => `
           <tr class="log-row">
-            <td><button type="button" class="linkish" data-open-assessment="${item.id}" title="Open in Assessment Scheduler records">${escapeHtml(item.date_label)}</button></td>
+            <td><button type="button" class="linkish" data-open-assessment="${item.id}" title="Open in Assessment Scheduler records">${escapeHtml(dateLabel(item))}</button></td>
             ${data.qualification ? "" : `<td>${qualLink(item.qualification)}</td>`}
             <td>${escapeHtml(item.assessment_center)}</td>
             <td>${item.assessors.map((a) => `${assessorLink(a)} <span class="muted">(${a.assessor_type === "region" ? "Region" : "Province"})</span>`).join("<br>")}</td>
@@ -2097,7 +2109,7 @@ async function renderHistory() {
     </table></div>
     <div class="mobile-records">${logPaged.pageItems.map((item) => `
       <article class="record-card">
-        <h4><button type="button" class="linkish" data-open-assessment="${item.id}">${escapeHtml(item.date_label)}</button></h4>
+        <h4><button type="button" class="linkish" data-open-assessment="${item.id}">${escapeHtml(dateLabel(item))}</button></h4>
         <div class="muted">${data.qualification ? "" : `${qualLink(item.qualification)} · `}${escapeHtml(item.assessment_center)} · ${item.pax} pax</div>
         <div>${item.assessors.map((a) => `${assessorLink(a)} (${a.assessor_type === "region" ? "Region" : "Province"})`).join(", ")}</div>
       </article>
@@ -2530,11 +2542,23 @@ async function renderSettings() {
         <p class="muted" style="margin-top:12px">Last loaded: ${escapeHtml(data.loaded_at || "never")}</p>
       </div>
       <div class="card">
-        <h3>Transfer to another computer</h3>
-        <p class="hint">Download a backup zip with assessments, TESDA representatives, and the Excel registries. On the other computer, open Settings and import that zip.</p>
-        <div class="row-actions">
-          <a class="primary" href="/api/backup/export" style="text-decoration:none">Export backup zip</a>
+        <h3>Date format</h3>
+        <p class="hint">How dates are shown across the app (the Monthly Report and other Excel exports keep their own layout).</p>
+        <div class="field full" style="max-width:360px">
+          <select id="date-format-select">
+            <option value="long" ${state.dateFormat !== "numeric" ? "selected" : ""}>December 17, 2026</option>
+            <option value="numeric" ${state.dateFormat === "numeric" ? "selected" : ""}>12/17/2026 (MM/DD/YYYY)</option>
+          </select>
         </div>
+      </div>
+      <div class="card">
+        <h3>Backup &amp; export all data</h3>
+        <p class="hint">Keep a copy of everything in case the server is ever lost or you move to another computer. Download these now and then and store them somewhere safe (your computer, Google Drive).</p>
+        <div class="row-actions">
+          <a class="primary" href="/api/backup/export" style="text-decoration:none">Export full backup (.zip)</a>
+          <a class="ghost" href="/api/export/all-data" style="text-decoration:none; padding:10px 16px; border:1px solid var(--line); border-radius:12px">Export all data (Excel)</a>
+        </div>
+        <p class="hint" style="margin-top:10px"><b>Full backup</b> has every assessment, task check and flag, representatives, settings, the Excel registries and the logo. Use <b>Import backup zip</b> below to restore it on any server. It also contains a readable Excel copy. <b>Excel</b> is the same data as a plain spreadsheet you can open anywhere.</p>
         <form id="backup-import" class="row-actions" style="margin-top:14px">
           <input type="file" name="file" accept=".zip" required />
           <button class="ghost" type="submit">Import backup zip</button>
@@ -2629,6 +2653,20 @@ async function renderSettings() {
       toast(err.message, "error");
     }
   });
+  $("date-format-select").onchange = async (event) => {
+    const date_format = event.target.value;
+    try {
+      await api("/api/settings/date-format", { method: "POST", headers: jsonHeaders(), body: JSON.stringify({ date_format }) });
+    } catch (err) {
+      toast(err.message, "error");
+      return;
+    }
+    state.dateFormat = date_format;
+    toast(date_format === "numeric" ? "Dates now show as MM/DD/YYYY." : "Dates now show as Month Day, Year.");
+    tickClock();
+    document.querySelectorAll(".date-wrap input[type=\"date\"]").forEach((input) => { input.value = input.value; });
+    await renderSettings();
+  };
   $("home-province-save").onclick = async () => {
     const home_province = $("home-province-input").value.trim();
     try {
@@ -2754,7 +2792,9 @@ function maybeNotify(data) {
 
 function tickClock() {
   const now = new Date();
-  $("clock-value").textContent = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  $("clock-value").textContent = state.dateFormat === "numeric"
+    ? `${now.toLocaleDateString("en-US", { weekday: "long" })}, ${fmt(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`)}`
+    : now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 }
 
 document.querySelectorAll(".nav button").forEach((btn) => {
@@ -2785,11 +2825,59 @@ $("rail")?.classList.add("collapsed");
 tickClock();
 setInterval(tickClock, 60_000);
 
+// ---- Date fields: show "December 17, 2026" instead of the browser's own numeric format ----
+// The native <input type="date"> stays (it still opens the calendar and holds the ISO value the
+// app reads); it is made invisible on top of a text display that always reads Month Day, Year.
+function enhanceDateInput(input) {
+  if (input.dataset.dateEnhanced) return;
+  input.dataset.dateEnhanced = "1";
+  const wrap = document.createElement("span");
+  wrap.className = "date-wrap";
+  const display = document.createElement("span");
+  display.className = "date-display";
+  input.parentNode.insertBefore(wrap, input);
+  wrap.appendChild(display);
+  wrap.appendChild(input);
+  const refresh = () => {
+    const value = input.value;
+    display.textContent = value ? fmt(value) : "Select a date";
+    display.classList.toggle("is-empty", !value);
+  };
+  // keep the text in sync when the app sets .value from code, not just when the user picks a date
+  const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  Object.defineProperty(input, "value", {
+    configurable: true,
+    get() { return proto.get.call(this); },
+    set(v) { proto.set.call(this, v); refresh(); },
+  });
+  input.addEventListener("input", refresh);
+  input.addEventListener("change", refresh);
+  input.addEventListener("click", () => { try { input.showPicker?.(); } catch (e) { /* older browsers: native behaviour */ } });
+  refresh();
+}
+
+function enhanceDateInputs(root = document) {
+  root.querySelectorAll?.('input[type="date"]:not([data-date-enhanced])').forEach(enhanceDateInput);
+}
+
+new MutationObserver((mutations) => {
+  for (const m of mutations) {
+    m.addedNodes.forEach((node) => {
+      if (node.nodeType !== 1) return;
+      if (node.matches?.('input[type="date"]')) enhanceDateInput(node);
+      else enhanceDateInputs(node);
+    });
+  }
+}).observe(document.body, { childList: true, subtree: true });
+enhanceDateInputs();
+
 (async function boot() {
   try {
     const settings = await api("/api/settings");
     applyTheme(settings.theme);
     applyBranding(settings.branding);
+    state.dateFormat = settings.date_format === "numeric" ? "numeric" : "long";
+    tickClock();
   } catch {}
   switchView("dashboard");
 })();

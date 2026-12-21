@@ -184,6 +184,8 @@ def normalize_settings(raw: dict | None = None) -> dict:
         settings[key] = str(EXCEL_DIR / name) if name else str(default)
     settings["assessors_path"] = settings["province_assessors_path"]
     settings.setdefault("home_province", DEFAULT_HOME_PROVINCE)
+    if settings.get("date_format") not in {"long", "numeric"}:
+        settings["date_format"] = "long"  # "long" = December 17, 2026 · "numeric" = 12/17/2026
     theme = dict(DEFAULT_THEME)
     theme.update(settings.get("theme") or {})
     settings["theme"] = theme
@@ -223,6 +225,19 @@ def format_range(start: str, end: str) -> str:
     if start_d.year == end_d.year:
         return f"{start_d.strftime('%B %d')}–{end_d.strftime('%B %d, %Y')}"
     return f"{start_d.strftime('%B %d, %Y')}–{end_d.strftime('%B %d, %Y')}"
+
+
+def numeric_date(value) -> str:
+    d = parse_iso_date(value) if isinstance(value, str) else value
+    return f"{d.month:02d}/{d.day:02d}/{d.year}"
+
+
+def format_range_numeric(start: str, end: str) -> str:
+    return numeric_date(start) if start == end else f"{numeric_date(start)} – {numeric_date(end)}"
+
+
+def format_multi_numeric(dates: list[str]) -> str:
+    return ", ".join(numeric_date(d) for d in dates)
 
 
 def format_multi_dates(dates: list[str]) -> str:
@@ -332,6 +347,11 @@ def decorate(assessment: dict) -> dict:
         format_multi_dates(item.get("assessment_dates") or [])
         if item.get("duration_type") == "multiple"
         else format_range(item["start_date"], item["end_date"])
+    )
+    item["date_label_numeric"] = (
+        format_multi_numeric(item.get("assessment_dates") or [])
+        if item.get("duration_type") == "multiple"
+        else format_range_numeric(item["start_date"], item["end_date"])
     )
     item["approved_date_list"] = unique_dates(item["approved_dates"])
     item["schedule_reminder_list"] = unique_dates(item["schedule_reminder_dates"])
@@ -624,6 +644,7 @@ def calendar_events(calendar_type: str, year: int, month: int) -> dict[str, list
                             "kind": "approved",
                             "title": "Create portal schedule",
                             "detail": f"Create portal schedule for {format_range(pair['assessment_date'], pair['assessment_date'])}.",
+                            "detail_numeric": f"Create portal schedule for {numeric_date(pair['assessment_date'])}.",
                             "assessment": item,
                             "task_id": tid,
                             "done": bool(statuses.get(tid, {}).get("done")),
@@ -640,6 +661,7 @@ def calendar_events(calendar_type: str, year: int, month: int) -> dict[str, list
                             "kind": "results",
                             "title": "Results reminder",
                             "detail": f"Show/submit results for the assessment conducted on {format_range(pair['assessment_date'], pair['assessment_date'])}.",
+                            "detail_numeric": f"Show/submit results for the assessment conducted on {numeric_date(pair['assessment_date'])}.",
                             "assessment": item,
                             "task_id": tid,
                             "done": bool(statuses.get(tid, {}).get("done")),
@@ -879,6 +901,18 @@ def storage_status():
     return jsonify(info)
 
 
+@app.post("/api/settings/date-format")
+def save_date_format():
+    payload = request.get_json(force=True) or {}
+    date_format = payload.get("date_format")
+    if date_format not in {"long", "numeric"}:
+        return jsonify({"ok": False, "error": "date_format must be 'long' or 'numeric'."}), 400
+    settings = normalize_settings()
+    settings["date_format"] = date_format
+    settings_store.write(settings)
+    return jsonify({"ok": True, "date_format": date_format})
+
+
 @app.post("/api/settings/home-province")
 def save_home_province():
     payload = request.get_json(force=True) or {}
@@ -949,6 +983,7 @@ def assessor_directory():
                     "id": item["id"],
                     "start_date": item["start_date"],
                     "date_label": item["date_label"],
+                    "date_label_numeric": item["date_label_numeric"],
                     "assessment_center": item["assessment_center"],
                     "pax": item["pax"],
                 }
@@ -1427,6 +1462,132 @@ def export_reports_range():
     )
 
 
+def build_all_data_workbook() -> "BytesIO":
+    """Readable Excel copy of everything in the app (assessments, tasks with flags/remarks,
+    representatives) so the data survives even if this server is gone."""
+    from datetime import date as _date
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    def as_date(value):
+        try:
+            return parse_iso_date(value) if value else None
+        except Exception:
+            return None
+
+    wb = Workbook()
+    header_fill = PatternFill("solid", fgColor="1F4E78")
+    header_font = Font(bold=True, color="FFFFFF")
+
+    def sheet(ws, headers, rows, widths):
+        ws.append(headers)
+        for cell in ws[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+        for row in rows:
+            ws.append(row)
+        for index, width in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(index)].width = width
+        for row in ws.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+                if isinstance(cell.value, _date):
+                    cell.number_format = "mmmm d, yyyy"
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+
+    raw_assessments = assessments_store.read()
+    items = sorted((decorate(a) for a in raw_assessments), key=lambda x: (x["start_date"], x.get("created_at") or ""))
+    statuses = task_status_store.read()
+
+    def join_dates(values):
+        return "; ".join(parse_iso_date(v).strftime("%B %d, %Y") for v in values)
+
+    ws = wb.active
+    ws.title = "Assessments"
+    sheet(
+        ws,
+        ["Start Date", "End Date", "Dates", "Duration", "Assessment Center", "Qualification", "Pax",
+         "Assessors", "Assessor Type(s)", "TESDA Representative", "Remarks",
+         "Portal Schedule Date(s)", "Results Due Date(s)", "Approved Date(s)", "Added On", "ID"],
+        [
+            [
+                as_date(i["start_date"]), as_date(i["end_date"]), i["date_label"], i["duration_type"],
+                i["assessment_center"], i["qualification"], i.get("pax"),
+                "; ".join(a["name"] for a in i["assessors"]),
+                "; ".join("Region" if a["assessor_type"] == "region" else "Province" for a in i["assessors"]),
+                i.get("tesda_representative") or "", i.get("remarks") or "",
+                join_dates(i["schedule_reminder_list"]), join_dates(i["results_reminder_list"]),
+                join_dates(i["approved_date_list"]), i.get("created_at") or "", i["id"],
+            ]
+            for i in items
+        ],
+        [13, 13, 24, 12, 34, 34, 7, 36, 16, 24, 30, 26, 26, 26, 20, 38],
+    )
+
+    task_rows = []
+    for item in items:
+        for kind, label, field in (
+            ("schedule", "Create portal schedule", "schedule_reminder_dates"),
+            ("results", "Submit results", "results_reminder_dates"),
+        ):
+            seen = set()
+            for pair in item[field]:
+                tid = task_id(item["id"], kind, pair["assessment_date"])
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                status = statuses.get(tid, {})
+                task_rows.append(
+                    [
+                        as_date(pair["date"]), label, item["assessment_center"], item["qualification"],
+                        as_date(pair["assessment_date"]), "Yes" if status.get("done") else "No",
+                        status.get("done_at") or "", "Yes" if status.get("flagged") else "No",
+                        status.get("note") or "", tid,
+                    ]
+                )
+    task_rows.sort(key=lambda r: (r[0] or _date.min, r[1]))
+    sheet(
+        wb.create_sheet("Tasks"),
+        ["Due Date", "Task", "Assessment Center", "Qualification", "Assessment Date", "Done",
+         "Done At", "Flagged (!)", "Remark", "Task ID"],
+        task_rows,
+        [13, 22, 34, 34, 15, 7, 20, 11, 40, 44],
+    )
+
+    reps = representatives_store.read()
+    rep_keys = []
+    for person in reps:
+        for key in person:
+            if key not in rep_keys:
+                rep_keys.append(key)
+    sheet(
+        wb.create_sheet("TESDA Representatives"),
+        [k.replace("_", " ").title() for k in rep_keys] or ["Name"],
+        [[person.get(k, "") for k in rep_keys] for person in reps],
+        [28] * max(len(rep_keys), 1),
+    )
+
+    buffer = BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+
+@app.get("/api/export/all-data")
+def export_all_data():
+    stamp = datetime.now().strftime("%Y%m%d")
+    return send_file(
+        build_all_data_workbook(),
+        as_attachment=True,
+        download_name=f"TESDA_Scheduler_All_Data_{stamp}.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
 @app.get("/api/backup/export")
 def export_backup():
     import io
@@ -1445,6 +1606,7 @@ def export_backup():
                 indent=2,
             ),
         )
+        archive.writestr("all_data_readable.xlsx", build_all_data_workbook().getvalue())
         archive.writestr("assessments.json", json.dumps(assessments_store.read(), indent=2, ensure_ascii=False))
         archive.writestr("representatives.json", json.dumps(representatives_store.read(), indent=2, ensure_ascii=False))
         archive.writestr("task_status.json", json.dumps(task_status_store.read(), indent=2, ensure_ascii=False))
@@ -1547,6 +1709,7 @@ def import_backup():
                 "assessors_path": str(DEFAULT_PROVINCE_ASSESSORS),
                 "region_assessors_path": str(DEFAULT_REGION_ASSESSORS),
                 "home_province": (imported_settings or {}).get("home_province") or DEFAULT_HOME_PROVINCE,
+                "date_format": (imported_settings or {}).get("date_format") or "long",
                 "theme": (imported_settings or {}).get("theme") or dict(DEFAULT_THEME),
                 "branding": (imported_settings or {}).get("branding") or dict(DEFAULT_BRANDING),
             }
